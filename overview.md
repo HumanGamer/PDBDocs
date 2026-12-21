@@ -1,0 +1,88 @@
+# Overview and conventions
+
+[Home](index.md) · Next: [MSF container](msf.md)
+
+## What a PDB is
+
+A PDB holds the debugging information for one executable or DLL: function names and addresses, types, local variables, and the mapping from machine code to source lines.
+
+It has two layers, and it helps to keep them separate in your code:
+
+1. **Container** ([MSF](msf.md), or [MSFZ](msfz.md)). A tiny file system inside one file. It stores numbered byte arrays called **streams** and knows nothing about debugging.
+2. **Contents**. What each stream means.
+
+| Stream index | Name | Contents |
+|---|---|---|
+| 0 | Old directory | Unused. Write it with size 0 |
+| 1 | [PDB Info](pdb-stream.md) | Version, GUID, age, stream names |
+| 2 | [TPI](tpi-stream.md) | Type records |
+| 3 | [DBI](dbi-stream.md) | Module list and indices of most other streams |
+| 4 | [IPI](tpi-stream.md) | ID records (function IDs, strings, build info) |
+| 5 and up | | Found through stream 1 or stream 3, never by a fixed number |
+
+How you reach the other streams:
+
+| Stream | Where its index is stored |
+|---|---|
+| `/names`, `/LinkInfo`, `/src/headerblock`, any named stream | Named stream map in stream 1 |
+| Global symbol hash (GSI), public symbol hash (PSI), symbol records | DBI header |
+| One stream per module | That module's entry in the DBI stream |
+| Section headers, FPO, OMAP, ... | DBI optional debug header |
+| TPI hash, IPI hash | TPI / IPI header |
+
+## Conventions
+
+**Byte order is little-endian** for every integer and float in the format. The only exception to "read it as one integer" is the [GUID](#guid) and the variable-length integers in [inline annotations](symbols.md#binary-annotations), which are described where they occur.
+
+**Types** are written as in C's `<cstdint>`:
+
+| Notation | Meaning |
+|---|---|
+| `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | Unsigned, little-endian |
+| `int16_t`, `int32_t`, `int64_t` | Signed two's complement, little-endian |
+| `char[N]` | Exactly N bytes |
+| `cstr` | Bytes ending in a single `0x00` (UTF-8 in modern files; very old files may use an ANSI code page) |
+| `TypeIndex` | `uint32_t` referring to a [TPI](tpi-stream.md) record or a primitive type |
+| `ItemId` | `uint32_t` referring to an [IPI](tpi-stream.md) record |
+| `NameIndex` | `uint32_t` byte offset into the [`/names` string data](pdb-stream.md#the-names-stream) |
+| `numeric` | Variable-length [numeric leaf](type-records.md#numeric-leaves) |
+| `StreamIndex` | `uint16_t`. `0xFFFF` means "no stream" |
+
+**Offsets** in tables are in bytes from the start of the structure being described. Structures are packed: there is no implicit compiler padding, so every padding byte is listed. Do not overlay native structs unless your language guarantees packing and you are on a little-endian machine.
+
+**Alignment** `align4(x)` means `(x + 3) & ~3`.
+
+**Sections and segments.** Code and data addresses are stored as a pair: a 1-based PE section number (`uint16_t`, called "segment") and an offset within that section. To get an RVA, add the section's `VirtualAddress`, taken from the [section header stream](other-streams.md#section-headers).
+
+## GUID
+
+16 bytes. When printed as text, the first three fields are little-endian integers and the last 8 are plain bytes.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | `uint32_t` | Data1 |
+| 4 | `uint16_t` | Data2 |
+| 6 | `uint16_t` | Data3 |
+| 8 | `uint8_t[8]` | Data4 |
+
+## Matching a PDB to an executable
+
+The PE file's debug directory (entry type 2, CodeView) points at this record:
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0 | 4 | `char[4]` | `"RSDS"` |
+| 4 | 16 | GUID | Must equal the GUID in the [PDB Info stream](pdb-stream.md) |
+| 20 | 4 | `uint32_t` | Age |
+| 24 | var | `cstr` | Path of the PDB as the linker wrote it |
+
+A debugger accepts the PDB when GUID and age match. The age also appears in the PDB Info stream and the DBI header. If your editor keeps the executable unchanged, **do not change the GUID or age**, or debuggers will reject your file.
+
+## Identifying the container
+
+| First bytes of the file | Format |
+|---|---|
+| `Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0` | [MSF](msf.md) (normal PDB) |
+| `Microsoft MSFZ Container\r\n\x1aALD\0\0` | [MSFZ](msfz.md) (compressed) |
+| `Microsoft C/C++ program database 2.00\r\n\x1aJG\0\0` | [Small MSF](msf.md#small-msf-200) (obsolete) |
+| `BSJB` | Portable PDB (.NET). A completely different format, not covered here |

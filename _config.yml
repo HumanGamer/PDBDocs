@@ -1,0 +1,11 @@
+title: The PDB File Format
+description: A reference for reading, writing and editing PDB files
+theme: jekyll-theme-primer
+plugins:
+  - jekyll-relative-links
+  - jekyll-optional-front-matter
+  - jekyll-titles-from-headings
+relative_links:
+  enabled: true
+exclude:
+  - README.md
