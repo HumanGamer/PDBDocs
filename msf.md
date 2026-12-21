@@ -47,11 +47,23 @@ offset 0x34: page number ──► page number ──────────►
 
 ### Step by step
 
-First work out how many pages the directory occupies (all divisions round **up**):
+The code on this page assumes the whole PDB has been read into memory as `const uint8_t *file`, and uses this helper to read a little-endian number:
 
+```c
+uint32_t read_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0]
+         | (uint32_t)p[1] << 8
+         | (uint32_t)p[2] << 16
+         | (uint32_t)p[3] << 24;
+}
 ```
-num_dir_pages      = ceil(stream_dir_size / page_size)
-num_page_map_pages = ceil(num_dir_pages * 4 / page_size)    // * 4: each page number is a uint32_t
+
+First work out how many pages the directory occupies (both divisions round **up**, which is what adding `page_size - 1` does):
+
+```c
+uint32_t num_dir_pages      = (stream_dir_size + page_size - 1) / page_size;
+uint32_t num_page_map_pages = (num_dir_pages * 4 + page_size - 1) / page_size;  // * 4: each page number is a uint32_t
 ```
 
 `num_page_map_pages` is 1 for practically every PDB.
@@ -62,25 +74,34 @@ num_page_map_pages = ceil(num_dir_pages * 4 / page_size)    // * 4: each page nu
 
 **Step 3: assemble the directory.** For each of those page numbers, in the order listed, read the whole page and append it to a buffer. Then cut the buffer to `stream_dir_size` bytes, because the last page is usually only partly used. The buffer now holds the [stream directory](#stream-directory).
 
-```
-// Step 1
-page_map = []
-for i in 0 .. num_page_map_pages - 1:
-    page_map.append(read_uint32(file, 0x34 + 4 * i))
+```c
+// Returns the stream directory (stream_dir_size bytes). The caller frees it.
+uint8_t *read_directory(const uint8_t *file)
+{
+    uint32_t page_size       = read_u32(file + 0x20);
+    uint32_t stream_dir_size = read_u32(file + 0x2C);
+    uint32_t num_dir_pages   = (stream_dir_size + page_size - 1) / page_size;
 
-// Step 2
-page_map_bytes = empty
-for p in page_map:
-    page_map_bytes += file[p * page_size : (p + 1) * page_size]
-dir_pages = []
-for i in 0 .. num_dir_pages - 1:
-    dir_pages.append(read_uint32(page_map_bytes, 4 * i))
+    // Room for whole pages. Only the first stream_dir_size bytes are meaningful.
+    uint8_t *directory = malloc((size_t)num_dir_pages * page_size);
 
-// Step 3
-directory = empty
-for p in dir_pages:
-    directory += file[p * page_size : (p + 1) * page_size]
-directory = directory[0 : stream_dir_size]
+    uint32_t per_page = page_size / 4;   // page numbers that fit in one page
+
+    for (uint32_t i = 0; i < num_dir_pages; i++) {
+        // Step 1: which page map page holds entry i?  (Almost always the first.)
+        uint32_t page_map_page = read_u32(file + 0x34 + 4 * (i / per_page));
+
+        // Step 2: read the i-th directory page number from it.
+        const uint8_t *page_map = file + (size_t)page_map_page * page_size;
+        uint32_t dir_page = read_u32(page_map + 4 * (i % per_page));
+
+        // Step 3: append that directory page to the buffer.
+        memcpy(directory + (size_t)i * page_size,
+               file + (size_t)dir_page * page_size,
+               page_size);
+    }
+    return directory;
+}
 ```
 
 ### Worked example
@@ -93,7 +114,7 @@ These values are from a real 72 KiB PDB. The superblock says:
 | stream_dir_size | 0x2C | `74 00 00 00` | 116 |
 | page_map[0] | 0x34 | `03 00 00 00` | 3 |
 
-So `num_dir_pages = ceil(116 / 4096) = 1` and `num_page_map_pages = ceil(1 * 4 / 4096) = 1`.
+So `num_dir_pages = (116 + 4095) / 4096 = 1` and `num_page_map_pages = (1 * 4 + 4095) / 4096 = 1`.
 
 1. **Page map page:** the value at 0x34 is 3, so it is page 3, at file offset `3 * 4096 = 0x3000`.
 2. **Directory pages:** there is only one to read. The bytes at 0x3000 are `11 00 00 00`, which is 17.
@@ -102,6 +123,8 @@ So `num_dir_pages = ceil(116 / 4096) = 1` and `num_page_map_pages = ceil(1 * 4 /
 ```
 0x34 ──► 3 ──► (offset 0x3000) ──► 17 ──► (offset 0x11000) ──► directory, 116 bytes
 ```
+
+A real reader should also check that every page number is below `num_pages` before using it, and that `malloc` succeeded. These checks are left out here to keep the steps clear.
 
 ### Why two levels?
 
@@ -121,13 +144,25 @@ Stream `i` owns `ceil(stream_size[i] / page_size)` page numbers. A nil stream or
 
 ### Reading a stream
 
-```
-read_stream(i):
-    if stream_size[i] == 0xFFFFFFFF: return "no such stream"
-    out = empty
-    for p in stream_pages[i]:
-        out += file[p * page_size : (p + 1) * page_size]
-    return out[0 : stream_size[i]]
+```c
+// size and pages come from the stream directory for the stream you want.
+// Returns NULL for a nil stream. The caller frees the result.
+uint8_t *read_stream(const uint8_t *file, uint32_t page_size,
+                     uint32_t size, const uint32_t *pages)
+{
+    if (size == 0xFFFFFFFF)
+        return NULL;                        // no such stream
+
+    uint8_t *out = malloc(size ? size : 1);
+    for (uint32_t done = 0, i = 0; done < size; i++) {
+        uint32_t n = size - done;           // bytes still needed
+        if (n > page_size)
+            n = page_size;
+        memcpy(out + done, file + (size_t)pages[i] * page_size, n);
+        done += n;
+    }
+    return out;
+}
 ```
 
 Records may straddle page boundaries. The simplest reader loads each stream into one contiguous buffer and parses that.
@@ -149,9 +184,17 @@ A bitmap with one bit per page: **1 = free, 0 = in use**. Page `p` is bit `p % 8
 
 There are two copies so that a commit can be atomic. `active_fpm` selects the current one. The bitmap is split across that copy's pages in order:
 
-```
-byte b of the bitmap is in page  active_fpm + (b / page_size) * page_size
-                      at offset  b % page_size
+```c
+// Is page p free?
+int page_is_free(const uint8_t *file, uint32_t page_size,
+                 uint32_t active_fpm, uint32_t p)
+{
+    uint32_t b        = p / 8;    // which byte of the bitmap holds page p
+    uint32_t fpm_page = active_fpm + (b / page_size) * page_size;
+    size_t   offset   = (size_t)fpm_page * page_size + b % page_size;
+
+    return (file[offset] >> (p % 8)) & 1;
+}
 ```
 
 One FPM page describes `8 * page_size` pages but there is an FPM page every `page_size` pages, so only the first eighth of them carry meaningful data. This is a historical quirk that you must reproduce.

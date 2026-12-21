@@ -63,18 +63,29 @@ One `uint32_t` per record, in record order, holding `hash(record) % num_hash_buc
 | `LF_UDT_SRC_LINE`, `LF_UDT_MOD_SRC_LINE` | hashV1 of the 4 bytes of the `udt` type index |
 | Everything else | [CRC](hashing.md#crc-32-jamcrc-initial-value-0) of the whole record, **including** the length and kind fields |
 
-For classes, structs, interfaces, unions and enums, using the property bits:
+For classes, structs, interfaces, unions and enums, using the property bits ([`hashV1`](hashing.md#hashv1) and [`jamcrc`](hashing.md#crc-32-jamcrc-initial-value-0) are defined on the hashing page; strings are passed to them as bytes):
 
-```
-fwd_ref = props & 0x0080
-scoped  = props & 0x0100
-unique  = props & 0x0200
-anon    = unique and name is "<unnamed-tag>" or "__unnamed",
-          or ends with "::<unnamed-tag>" or "::__unnamed"
+```c
+bool fwd_ref = (props & 0x0080) != 0;
+bool scoped  = (props & 0x0100) != 0;
+bool unique  = (props & 0x0200) != 0;    // the record has a unique name
 
-if   not fwd_ref and not scoped and not anon:  hashV1(name)
-elif not fwd_ref and unique and not anon:      hashV1(unique_name)
-else:                                          CRC of the whole record
+// ends_with(s, t) is true if the string s ends with the string t
+bool anon = unique &&
+            (strcmp(name, "<unnamed-tag>") == 0 ||
+             strcmp(name, "__unnamed") == 0 ||
+             ends_with(name, "::<unnamed-tag>") ||
+             ends_with(name, "::__unnamed"));
+
+uint32_t hash;
+if (!fwd_ref && !scoped && !anon)
+    hash = hashV1(name, strlen(name));
+else if (!fwd_ref && unique && !anon)
+    hash = hashV1(unique_name, strlen(unique_name));
+else
+    hash = jamcrc(record, record_size);   // the whole record, including length and kind
+
+uint32_t bucket = hash % num_hash_buckets;
 ```
 
 ### Index offsets

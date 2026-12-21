@@ -61,15 +61,31 @@ Details that are easy to get wrong:
 
 ### Looking up a name
 
-```
-b = hashV1(name) % 4096
-if bit b is clear: not found
-rank  = number of set bits below b
-first = starts[rank] / 12
-last  = starts[rank + 1] / 12 if rank + 1 < set_bits else record_count
-for i in first .. last - 1:
-    sym = record at (records[i].offset - 1) in the symbol record stream
-    if sym.name == name: found
+```c
+// bitmap[129], starts[] and records[] are the three arrays of the hash table.
+uint32_t b = hashV1(name, strlen(name)) % 4096;
+
+if ((bitmap[b / 32] >> (b % 32)) & 1) {
+    // rank = number of set bits below bit b; num_set = number of set bits in total
+    uint32_t rank = 0, num_set = 0;
+    for (uint32_t i = 0; i < 4097; i++) {
+        if ((bitmap[i / 32] >> (i % 32)) & 1) {
+            if (i < b)
+                rank++;
+            num_set++;
+        }
+    }
+
+    uint32_t first = starts[rank] / 12;
+    uint32_t last  = (rank + 1 < num_set) ? starts[rank + 1] / 12 : record_count;
+
+    for (uint32_t i = first; i < last; i++) {
+        uint32_t sym_offset = records[i].offset - 1;   // offset in the symbol record stream
+        if (strcmp(symbol_name(sym_offset), name) == 0) {
+            // found
+        }
+    }
+}
 ```
 
 Several records can have the same name, so keep scanning if you want all of them.
