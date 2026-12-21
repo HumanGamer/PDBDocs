@@ -16,30 +16,98 @@ Starts at file offset 0.
 | 0x28 | 4 | `uint32_t` | num_pages | File size is `num_pages * page_size` |
 | 0x2C | 4 | `uint32_t` | stream_dir_size | Size of the stream directory in bytes |
 | 0x30 | 4 | `uint32_t` | unknown | Ignore when reading, write 0 |
-| 0x34 | 4·M | `uint32_t[M]` | page_map | Page numbers of the pages that list the directory's pages |
+| 0x34 | 4 (or more) | `uint32_t[]` | page_map | Page number of the page map page. See [Finding the stream directory](#finding-the-stream-directory) |
 
-With:
-
-```
-num_dir_pages = ceil(stream_dir_size / page_size)
-M             = ceil(num_dir_pages * 4 / page_size)     // almost always 1
-```
-
-LLVM only supports `M = 1` (it calls the single value `BlockMapAddr`). Writers should stay within that: at 4096-byte pages one page map page covers a 4 MiB directory.
+`page_map` has one entry in practically every PDB. LLVM supports only one (it calls it `BlockMapAddr`), and writers should stay within that: at 4096-byte pages one page map page covers a 4 MiB directory.
 
 A reader should reject the file if the magic is wrong, `page_size` is invalid, `active_fpm` is not 1 or 2, or any page number is `>= num_pages`.
 
 ## Finding the stream directory
 
-There are two levels of indirection:
+The **stream directory** is the table of contents of the file: it says how many streams there are, how big each one is, and which pages hold it. You need it before you can read anything else.
+
+The catch is that the directory is itself scattered across pages, like a stream. So something has to say which pages hold the directory. That list of page numbers is *also* stored in a page, and the superblock says where that page is.
+
+So there are three things to follow:
+
+| Name | What it contains | How you find it |
+|---|---|---|
+| **Page map page** | A list of page numbers: the pages that hold the directory | Its page number is in the superblock, at offset 0x34 |
+| **Directory pages** | The bytes of the stream directory | Their page numbers are in the page map page |
+| **Stream directory** | The directory pages' bytes, joined together | |
+
+A **page number** is just an index into the file. Page `p` starts at file offset `p * page_size`.
 
 ```
-superblock.page_map[] ──► page map page(s): uint32_t[] ──► directory pages: the directory bytes
+superblock                page map page              directory pages
+offset 0x34: page number ──► page number ──────────► first part of the directory
+                             page number ──────────► second part of the directory
+                             ...
 ```
 
-1. Read the `M` page numbers at offset 0x34.
-2. Concatenate those pages and read the first `num_dir_pages` values as `uint32_t`.
-3. Concatenate the pages they name and keep the first `stream_dir_size` bytes.
+### Step by step
+
+First work out how many pages the directory occupies (all divisions round **up**):
+
+```
+num_dir_pages      = ceil(stream_dir_size / page_size)
+num_page_map_pages = ceil(num_dir_pages * 4 / page_size)    // * 4: each page number is a uint32_t
+```
+
+`num_page_map_pages` is 1 for practically every PDB.
+
+**Step 1: find the page map page.** Read a `uint32_t` at file offset 0x34. It is a page number. (If `num_page_map_pages` is more than 1, read that many consecutive `uint32_t` values.)
+
+**Step 2: read the list of directory pages.** Go to file offset `page_number * page_size`. Read `num_dir_pages` values of type `uint32_t` from there. These are the page numbers of the directory. Ignore the rest of the page.
+
+**Step 3: assemble the directory.** For each of those page numbers, in the order listed, read the whole page and append it to a buffer. Then cut the buffer to `stream_dir_size` bytes, because the last page is usually only partly used. The buffer now holds the [stream directory](#stream-directory).
+
+```
+// Step 1
+page_map = []
+for i in 0 .. num_page_map_pages - 1:
+    page_map.append(read_uint32(file, 0x34 + 4 * i))
+
+// Step 2
+page_map_bytes = empty
+for p in page_map:
+    page_map_bytes += file[p * page_size : (p + 1) * page_size]
+dir_pages = []
+for i in 0 .. num_dir_pages - 1:
+    dir_pages.append(read_uint32(page_map_bytes, 4 * i))
+
+// Step 3
+directory = empty
+for p in dir_pages:
+    directory += file[p * page_size : (p + 1) * page_size]
+directory = directory[0 : stream_dir_size]
+```
+
+### Worked example
+
+These values are from a real 72 KiB PDB. The superblock says:
+
+| Field | File offset | Bytes in the file | Value |
+|---|---|---|---|
+| page_size | 0x20 | `00 10 00 00` | 4096 |
+| stream_dir_size | 0x2C | `74 00 00 00` | 116 |
+| page_map[0] | 0x34 | `03 00 00 00` | 3 |
+
+So `num_dir_pages = ceil(116 / 4096) = 1` and `num_page_map_pages = ceil(1 * 4 / 4096) = 1`.
+
+1. **Page map page:** the value at 0x34 is 3, so it is page 3, at file offset `3 * 4096 = 0x3000`.
+2. **Directory pages:** there is only one to read. The bytes at 0x3000 are `11 00 00 00`, which is 17.
+3. **Directory:** page 17 is at file offset `17 * 4096 = 0x11000`. The 116 bytes starting there are the stream directory. Its first four bytes are `0F 00 00 00`: the file has 15 streams.
+
+```
+0x34 ──► 3 ──► (offset 0x3000) ──► 17 ──► (offset 0x11000) ──► directory, 116 bytes
+```
+
+### Why two levels?
+
+The superblock has a fixed place at the start of the file, but the directory grows as streams are added and may need many pages that are not next to each other. Storing one page number in the superblock, pointing at a list, lets the directory be any size and live anywhere.
+
+For a larger example: with 4096-byte pages, a 10,000-byte directory needs 3 directory pages. The page map page then holds 3 page numbers (12 bytes), and you join those 3 pages and keep 10,000 bytes.
 
 ## Stream directory
 
