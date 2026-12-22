@@ -57,7 +57,7 @@ The GSI stream is exactly this. The PSI stream embeds it.
 Details that are easy to get wrong:
 
 * A hash record's `offset` is the symbol's offset in the symbol record stream **plus 1**. `refcount` is 1.
-* There are **4096** buckets: `bucket = hashV1(name) % 4096`. The bitmap has 4097 bits, rounded up to 129 words. Bit `b` is bit `b % 32` of word `b / 32`.
+* There are **4096** buckets: `bucket = HashV1(name) % 4096`. The bitmap has 4097 bits, rounded up to 129 words. Bit `b` is bit `b % 32` of word `b / 32`.
 * Bucket start values are **not** byte offsets and not record indices: they are `record_index * 12` (12 being the size of the record in the original implementation's memory, not on disk).
 * A bucket runs until the next non-empty bucket's start, or the end of the records.
 
