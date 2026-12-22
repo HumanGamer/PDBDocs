@@ -67,29 +67,28 @@ One `uint32_t` per record, in record order, holding `hash(record) % num_hash_buc
 | `LF_UDT_SRC_LINE`, `LF_UDT_MOD_SRC_LINE` | hashV1 of the 4 bytes of the `udt` type index |
 | Everything else | [CRC](hashing.md#crc-32-jamcrc-initial-value-0) of the whole record, **including** the length and kind fields |
 
-For classes, structs, interfaces, unions and enums, using the property bits ([`hashV1`](hashing.md#hashv1) and [`jamcrc`](hashing.md#crc-32-jamcrc-initial-value-0) are defined on the hashing page; strings are passed to them as bytes):
+For classes, structs, interfaces, unions and enums, using the property bits ([`HashV1`](hashing.md#hashv1) and [`JamCrc`](hashing.md#crc-32-jamcrc-initial-value-0) are defined on the hashing page):
 
-```c
-bool fwd_ref = (props & 0x0080) != 0;
-bool scoped  = (props & 0x0100) != 0;
-bool unique  = (props & 0x0200) != 0;    // the record has a unique name
+```csharp
+bool fwdRef = (props & 0x0080) != 0;
+bool scoped = (props & 0x0100) != 0;
+bool unique = (props & 0x0200) != 0;    // the record has a unique name
 
-// ends_with(s, t) is true if the string s ends with the string t
 bool anon = unique &&
-            (strcmp(name, "<unnamed-tag>") == 0 ||
-             strcmp(name, "__unnamed") == 0 ||
-             ends_with(name, "::<unnamed-tag>") ||
-             ends_with(name, "::__unnamed"));
+            (name == "<unnamed-tag>" ||
+             name == "__unnamed" ||
+             name.EndsWith("::<unnamed-tag>", StringComparison.Ordinal) ||
+             name.EndsWith("::__unnamed", StringComparison.Ordinal));
 
-uint32_t hash;
-if (!fwd_ref && !scoped && !anon)
-    hash = hashV1(name, strlen(name));
-else if (!fwd_ref && unique && !anon)
-    hash = hashV1(unique_name, strlen(unique_name));
+uint hash;
+if (!fwdRef && !scoped && !anon)
+    hash = HashV1(Encoding.UTF8.GetBytes(name));
+else if (!fwdRef && unique && !anon)
+    hash = HashV1(Encoding.UTF8.GetBytes(uniqueName));
 else
-    hash = jamcrc(record, record_size);   // the whole record, including length and kind
+    hash = JamCrc(record);      // byte[]: the whole record, including length and kind
 
-uint32_t bucket = hash % num_hash_buckets;
+uint bucket = hash % numHashBuckets;
 ```
 
 ### Index offsets

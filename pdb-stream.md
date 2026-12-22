@@ -65,11 +65,13 @@ The value is a `uint32_t` except in injected sources, where it is a 40-byte reco
 
 **Writing:** you must place each entry where a lookup will find it:
 
-```c
-uint32_t slot = hash(key) % capacity;
-while (is_present[slot])
+```csharp
+uint slot = hash(key) % capacity;
+while (isPresent[slot])
     slot = (slot + 1) % capacity;
-// put the entry in this slot, then set is_present[slot]
+
+// put the entry in this slot
+isPresent[slot] = true;
 ```
 
 For the named stream map, `hash(key)` is [`hashV1`](hashing.md#hashv1) of the name, **truncated to `uint16_t`**, before the `% capacity`.
@@ -98,13 +100,13 @@ No alignment padding is added after the string data.
 
 **To find a name**, start at `hash % bucket_count` and probe forward until you find it or hit a 0 bucket.
 
-**To write**, deduplicate the strings, then for each non-empty string at offset `off`:
+**To write**, deduplicate the strings, then for each non-empty string `name` at offset `offset`:
 
-```c
-uint32_t i = hash(string) % bucket_count;
+```csharp
+uint i = hash(name) % bucketCount;
 while (buckets[i] != 0)
-    i = (i + 1) % bucket_count;
-buckets[i] = off;
+    i = (i + 1) % bucketCount;
+buckets[i] = offset;
 ```
 
 `bucket_count` must be larger than the number of names. LLVM grows it as names are added (`if count * 3 / 4 < n: count = count * 3 / 2 + 1`); anything that keeps the load under about 75% works.

@@ -2,7 +2,9 @@
 
 [Home](index.md) · Previous: [PDB Info stream](pdb-stream.md) · Next: [TPI and IPI](tpi-stream.md)
 
-The format uses three hashes. All arithmetic is on `uint32_t` and wraps. Input is raw bytes, without the terminating zero.
+The format uses three hashes. All arithmetic is on 32-bit unsigned integers (`uint`) and wraps, which is C#'s default (`unchecked`). Input is raw bytes, without the terminating zero; for a string, pass `Encoding.UTF8.GetBytes(name)`.
+
+The examples use `BinaryPrimitives` from `System.Buffers.Binary`, which reads little-endian values straight out of a byte span.
 
 | Hash | Used by |
 |---|---|
@@ -12,26 +14,24 @@ The format uses three hashes. All arithmetic is on `uint32_t` and wraps. Input i
 
 ## hashV1
 
-```c
-uint32_t hashV1(const uint8_t *data, size_t len)
+```csharp
+static uint HashV1(ReadOnlySpan<byte> data)
 {
-    uint32_t h = 0;
-    size_t i = 0;
+    uint h = 0;
+    int i = 0;
 
-    for (; len - i >= 4; i += 4)            // whole little-endian uint32_t values
-        h ^= (uint32_t)data[i]
-           | (uint32_t)data[i + 1] << 8
-           | (uint32_t)data[i + 2] << 16
-           | (uint32_t)data[i + 3] << 24;
+    for (; data.Length - i >= 4; i += 4)        // whole little-endian uint32_t values
+        h ^= BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(i));
 
-    if (len - i >= 2) {                     // then one uint16_t, if there is one
-        h ^= (uint32_t)data[i] | (uint32_t)data[i + 1] << 8;
+    if (data.Length - i >= 2)                   // then one uint16_t, if there is one
+    {
+        h ^= BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(i));
         i += 2;
     }
-    if (len - i == 1)                       // then one last byte
+    if (data.Length - i == 1)                   // then one last byte
         h ^= data[i];
 
-    h |= 0x20202020;                        // makes the hash mostly case-insensitive
+    h |= 0x20202020;                            // makes the hash mostly case-insensitive
     h ^= h >> 11;
     h ^= h >> 16;
     return h;
@@ -42,21 +42,20 @@ Apply `% bucket_count` to the result.
 
 ## hashV2
 
-```c
-uint32_t hashV2(const uint8_t *data, size_t len)
+```csharp
+static uint HashV2(ReadOnlySpan<byte> data)
 {
-    uint32_t h = 0xb170a1bf;
-    size_t i = 0;
+    uint h = 0xb170a1bf;
+    int i = 0;
 
-    for (; len - i >= 4; i += 4) {          // whole little-endian uint32_t values
-        h += (uint32_t)data[i]
-           | (uint32_t)data[i + 1] << 8
-           | (uint32_t)data[i + 2] << 16
-           | (uint32_t)data[i + 3] << 24;
+    for (; data.Length - i >= 4; i += 4)        // whole little-endian uint32_t values
+    {
+        h += BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(i));
         h += h << 10;
         h ^= h >> 6;
     }
-    for (; i < len; i++) {                  // remaining bytes, one at a time
+    for (; i < data.Length; i++)                // remaining bytes, one at a time
+    {
         h += data[i];
         h += h << 10;
         h ^= h >> 6;
@@ -69,16 +68,17 @@ uint32_t hashV2(const uint8_t *data, size_t len)
 
 The usual reflected CRC-32 with polynomial `0xEDB88320`, but with **initial value 0 and no final XOR**.
 
-```c
-uint32_t jamcrc(const uint8_t *data, size_t len)
+```csharp
+static uint JamCrc(ReadOnlySpan<byte> data)
 {
-    uint32_t c = 0;                         // initial value 0
-    for (size_t i = 0; i < len; i++) {
-        c ^= data[i];
+    uint c = 0;                                 // initial value 0
+    foreach (byte b in data)
+    {
+        c ^= b;
         for (int bit = 0; bit < 8; bit++)
-            c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : c >> 1;
+            c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB88320u : c >> 1;
     }
-    return c;                               // no final XOR
+    return c;                                   // no final XOR
 }
 ```
 

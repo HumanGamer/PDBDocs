@@ -53,6 +53,27 @@ A "linker PDB" describes a finished executable and is what this reference covers
 
 ## Conventions
 
+**Code examples are in C#** (.NET 7 or later). The format itself does not depend on any language. The examples assume:
+
+```csharp
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Text;
+```
+
+The tables name types as in C's `<cstdint>`. In C#:
+
+| Tables | C# | `BinaryReader` method |
+|---|---|---|
+| `uint8_t` | `byte` | `ReadByte` |
+| `uint16_t` / `int16_t` | `ushort` / `short` | `ReadUInt16` / `ReadInt16` |
+| `uint32_t` / `int32_t` | `uint` / `int` | `ReadUInt32` / `ReadInt32` |
+| `uint64_t` / `int64_t` | `ulong` / `long` | `ReadUInt64` / `ReadInt64` |
+| `char[N]` | `byte[]` | `ReadBytes(N)` |
+
+A C# `char` is 16 bits and `ReadChar` decodes text, so do not use either for the format's `char` fields. `BinaryReader` has no method for a zero-terminated string (`ReadString` expects a length prefix): read bytes up to the zero and decode them as UTF-8.
+
 **Byte order is little-endian** for every integer and float in the format. The only exception to "read it as one integer" is the [GUID](#guid) and the variable-length integers in [inline annotations](symbols.md#binary-annotations), which are described where they occur.
 
 **Types** are written as in C's `<cstdint>`:

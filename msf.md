@@ -47,60 +47,85 @@ offset 0x34: page number ──► page number ──────────►
 
 ### Step by step
 
-The code on this page assumes the whole PDB has been read into memory as `const uint8_t *file`, and uses this helper to read a little-endian number:
+The code on this page reads the file with a [`BinaryReader`](https://learn.microsoft.com/dotnet/api/system.io.binaryreader), which always reads little-endian:
 
-```c
-uint32_t read_u32(const uint8_t *p)
+```csharp
+using var reader = new BinaryReader(File.OpenRead("app.pdb"));
+```
+
+It needs three small helpers:
+
+```csharp
+// Number of pages needed to hold `size` bytes. Adding pageSize - 1 makes the division round up.
+static int PageCount(uint size, uint pageSize) =>
+    (int)(((long)size + pageSize - 1) / pageSize);
+
+static uint[] ReadUInt32Array(BinaryReader reader, int count)
 {
-    return (uint32_t)p[0]
-         | (uint32_t)p[1] << 8
-         | (uint32_t)p[2] << 16
-         | (uint32_t)p[3] << 24;
+    var values = new uint[count];
+    for (int i = 0; i < count; i++)
+        values[i] = reader.ReadUInt32();
+    return values;
+}
+
+// Reads the listed pages, in order, and joins them into `size` bytes.
+static byte[] ReadPages(BinaryReader reader, uint pageSize, uint[] pages, uint size)
+{
+    var data = new byte[size];
+    int done = 0;
+
+    for (int i = 0; done < data.Length; i++)
+    {
+        int n = (int)Math.Min(pageSize, (uint)(data.Length - done));   // the last page may be partial
+        reader.BaseStream.Position = (long)pages[i] * pageSize;
+        reader.BaseStream.ReadExactly(data, done, n);
+        done += n;
+    }
+    return data;
 }
 ```
 
-First work out how many pages the directory occupies (both divisions round **up**, which is what adding `page_size - 1` does):
+First work out how many pages the directory occupies (both divisions round **up**):
 
-```c
-uint32_t num_dir_pages      = (stream_dir_size + page_size - 1) / page_size;
-uint32_t num_page_map_pages = (num_dir_pages * 4 + page_size - 1) / page_size;  // * 4: each page number is a uint32_t
+```csharp
+int numDirPages     = PageCount(streamDirSize, pageSize);
+int numPageMapPages = PageCount((uint)numDirPages * 4, pageSize);   // * 4: each page number is a uint
 ```
 
-`num_page_map_pages` is 1 for practically every PDB.
+`numPageMapPages` is 1 for practically every PDB.
 
-**Step 1: find the page map page.** Read a `uint32_t` at file offset 0x34. It is a page number. (If `num_page_map_pages` is more than 1, read that many consecutive `uint32_t` values.)
+**Step 1: find the page map page.** Read a `uint32_t` at file offset 0x34. It is a page number. (If `numPageMapPages` is more than 1, read that many consecutive `uint32_t` values.)
 
-**Step 2: read the list of directory pages.** Go to file offset `page_number * page_size`. Read `num_dir_pages` values of type `uint32_t` from there. These are the page numbers of the directory. Ignore the rest of the page.
+**Step 2: read the list of directory pages.** Go to file offset `page_number * page_size`. Read `numDirPages` values of type `uint32_t` from there. These are the page numbers of the directory. Ignore the rest of the page.
 
 **Step 3: assemble the directory.** For each of those page numbers, in the order listed, read the whole page and append it to a buffer. Then cut the buffer to `stream_dir_size` bytes, because the last page is usually only partly used. The buffer now holds the [stream directory](#stream-directory).
 
-```c
-// Returns the stream directory (stream_dir_size bytes). The caller frees it.
-uint8_t *read_directory(const uint8_t *file)
+```csharp
+// Returns the stream directory (stream_dir_size bytes).
+static byte[] ReadDirectory(BinaryReader reader)
 {
-    uint32_t page_size       = read_u32(file + 0x20);
-    uint32_t stream_dir_size = read_u32(file + 0x2C);
-    uint32_t num_dir_pages   = (stream_dir_size + page_size - 1) / page_size;
+    Stream file = reader.BaseStream;
 
-    // Room for whole pages. Only the first stream_dir_size bytes are meaningful.
-    uint8_t *directory = malloc((size_t)num_dir_pages * page_size);
+    file.Position = 0x20;
+    uint pageSize = reader.ReadUInt32();
 
-    uint32_t per_page = page_size / 4;   // page numbers that fit in one page
+    file.Position = 0x2C;
+    uint streamDirSize = reader.ReadUInt32();
 
-    for (uint32_t i = 0; i < num_dir_pages; i++) {
-        // Step 1: which page map page holds entry i?  (Almost always the first.)
-        uint32_t page_map_page = read_u32(file + 0x34 + 4 * (i / per_page));
+    int numDirPages     = PageCount(streamDirSize, pageSize);
+    int numPageMapPages = PageCount((uint)numDirPages * 4, pageSize);
 
-        // Step 2: read the i-th directory page number from it.
-        const uint8_t *page_map = file + (size_t)page_map_page * page_size;
-        uint32_t dir_page = read_u32(page_map + 4 * (i % per_page));
+    // Step 1: find the page map page. Its number is at offset 0x34.
+    file.Position = 0x34;
+    uint[] pageMap = ReadUInt32Array(reader, numPageMapPages);
 
-        // Step 3: append that directory page to the buffer.
-        memcpy(directory + (size_t)i * page_size,
-               file + (size_t)dir_page * page_size,
-               page_size);
-    }
-    return directory;
+    // Step 2: read the list of directory pages stored in it.
+    byte[] list = ReadPages(reader, pageSize, pageMap, (uint)numDirPages * 4);
+    using var listReader = new BinaryReader(new MemoryStream(list));
+    uint[] dirPages = ReadUInt32Array(listReader, numDirPages);
+
+    // Step 3: join the directory pages.
+    return ReadPages(reader, pageSize, dirPages, streamDirSize);
 }
 ```
 
@@ -114,7 +139,7 @@ These values are from a real 72 KiB PDB. The superblock says:
 | stream_dir_size | 0x2C | `74 00 00 00` | 116 |
 | page_map[0] | 0x34 | `03 00 00 00` | 3 |
 
-So `num_dir_pages = (116 + 4095) / 4096 = 1` and `num_page_map_pages = (1 * 4 + 4095) / 4096 = 1`.
+So `numDirPages = (116 + 4095) / 4096 = 1` and `numPageMapPages = (1 * 4 + 4095) / 4096 = 1`.
 
 1. **Page map page:** the value at 0x34 is 3, so it is page 3, at file offset `3 * 4096 = 0x3000`.
 2. **Directory pages:** there is only one to read. The bytes at 0x3000 are `11 00 00 00`, which is 17.
@@ -124,7 +149,7 @@ So `num_dir_pages = (116 + 4095) / 4096 = 1` and `num_page_map_pages = (1 * 4 + 
 0x34 ──► 3 ──► (offset 0x3000) ──► 17 ──► (offset 0x11000) ──► directory, 116 bytes
 ```
 
-A real reader should also check that every page number is below `num_pages` before using it, and that `malloc` succeeded. These checks are left out here to keep the steps clear.
+A real reader should also check that every page number is below `num_pages` before using it, and that sizes are sensible before allocating an array of that length. These checks are left out here to keep the steps clear.
 
 ### Why two levels?
 
@@ -153,28 +178,42 @@ A well-formed directory also satisfies these rules:
 
 ### Reading a stream
 
-```c
-// size and pages come from the stream directory for the stream you want.
-// Returns NULL for a nil stream. The caller frees the result.
-uint8_t *read_stream(const uint8_t *file, uint32_t page_size,
-                     uint32_t size, const uint32_t *pages)
+```csharp
+// Splits the directory into a size and a page list for every stream.
+static (uint[] Sizes, uint[][] Pages) ParseDirectory(byte[] directory, uint pageSize)
+{
+    using var reader = new BinaryReader(new MemoryStream(directory));
+
+    int numStreams = (int)reader.ReadUInt32();
+    uint[] sizes = ReadUInt32Array(reader, numStreams);
+
+    var pages = new uint[numStreams][];
+    for (int i = 0; i < numStreams; i++)
+    {
+        int count = sizes[i] == 0xFFFFFFFF ? 0 : PageCount(sizes[i], pageSize);
+        pages[i] = ReadUInt32Array(reader, count);
+    }
+    return (sizes, pages);
+}
+
+// size and pages come from ParseDirectory. Returns null for a nil stream.
+static byte[]? ReadStream(BinaryReader reader, uint pageSize, uint size, uint[] pages)
 {
     if (size == 0xFFFFFFFF)
-        return NULL;                        // no such stream
+        return null;                        // no such stream
 
-    uint8_t *out = malloc(size ? size : 1);
-    for (uint32_t done = 0, i = 0; done < size; i++) {
-        uint32_t n = size - done;           // bytes still needed
-        if (n > page_size)
-            n = page_size;
-        memcpy(out + done, file + (size_t)pages[i] * page_size, n);
-        done += n;
-    }
-    return out;
+    return ReadPages(reader, pageSize, pages, size);
 }
 ```
 
-Records may straddle page boundaries. The simplest reader loads each stream into one contiguous buffer and parses that.
+Records may straddle page boundaries. The simplest reader loads each stream into one contiguous array and parses that with its own reader:
+
+```csharp
+using var stream = new BinaryReader(new MemoryStream(data));
+uint version = stream.ReadUInt32();
+```
+
+A `byte[]` holds a little under 2 GiB. For a larger stream you would have to read it in pieces.
 
 ## Page allocation
 
@@ -193,16 +232,15 @@ A bitmap with one bit per page: **1 = free, 0 = in use**. Page `p` is bit `p % 8
 
 There are two copies so that a commit can be atomic. `active_fpm` selects the current one. The bitmap is split across that copy's pages in order:
 
-```c
-// Is page p free?
-int page_is_free(const uint8_t *file, uint32_t page_size,
-                 uint32_t active_fpm, uint32_t p)
+```csharp
+// Is this page free?
+static bool PageIsFree(BinaryReader reader, uint pageSize, uint activeFpm, uint page)
 {
-    uint32_t b        = p / 8;    // which byte of the bitmap holds page p
-    uint32_t fpm_page = active_fpm + (b / page_size) * page_size;
-    size_t   offset   = (size_t)fpm_page * page_size + b % page_size;
+    uint b       = page / 8;    // which byte of the bitmap holds this page
+    uint fpmPage = activeFpm + b / pageSize * pageSize;
 
-    return (file[offset] >> (p % 8)) & 1;
+    reader.BaseStream.Position = (long)fpmPage * pageSize + b % pageSize;
+    return ((reader.ReadByte() >> (int)(page % 8)) & 1) != 0;
 }
 ```
 
@@ -304,57 +342,54 @@ A stream owns `ceil(stream_size / page_size)` page numbers; a nil or empty strea
 
 ### Reading a Small MSF file
 
-```c
-uint16_t read_u16(const uint8_t *p)
+```csharp
+// Returns the stream directory (stream_dir_size bytes).
+static byte[] ReadSmallDirectory(BinaryReader reader)
 {
-    return (uint16_t)(p[0] | p[1] << 8);
+    Stream file = reader.BaseStream;
+
+    file.Position = 0x2C;
+    uint pageSize = reader.ReadUInt32();
+
+    file.Position = 0x34;
+    uint streamDirSize = reader.ReadUInt32();
+
+    // The uint16_t page numbers start at 0x3C.
+    var dirPages = new uint[PageCount(streamDirSize, pageSize)];
+    file.Position = 0x3C;
+    for (int i = 0; i < dirPages.Length; i++)
+        dirPages[i] = reader.ReadUInt16();
+
+    return ReadPages(reader, pageSize, dirPages, streamDirSize);
 }
 
-// Returns the stream directory (stream_dir_size bytes). The caller frees it.
-uint8_t *read_small_directory(const uint8_t *file)
+// Same result as ParseDirectory, for the small layout.
+static (uint[] Sizes, uint[][] Pages) ParseSmallDirectory(byte[] directory, uint pageSize)
 {
-    uint32_t page_size     = read_u32(file + 0x2C);
-    uint32_t dir_size      = read_u32(file + 0x34);
-    uint32_t num_dir_pages = (dir_size + page_size - 1) / page_size;
+    using var reader = new BinaryReader(new MemoryStream(directory));
 
-    uint8_t *directory = malloc((size_t)num_dir_pages * page_size);
+    int numStreams = reader.ReadUInt16();
+    reader.ReadUInt16();                    // padding
 
-    for (uint32_t i = 0; i < num_dir_pages; i++) {
-        uint32_t page = read_u16(file + 0x3C + 2 * i);
-        memcpy(directory + (size_t)i * page_size,
-               file + (size_t)page * page_size,
-               page_size);
-    }
-    return directory;
-}
-
-// Returns the size of stream s and fills pages[] with its page numbers.
-// s must be less than num_streams.
-uint32_t small_stream_info(const uint8_t *directory, uint32_t page_size,
-                           uint32_t s, uint32_t *pages)
-{
-    uint32_t num_streams = read_u16(directory);
-    const uint8_t *entries   = directory + 4;
-    const uint8_t *page_list = entries + 8 * (size_t)num_streams;
-
-    // Skip the page numbers that belong to the streams before s.
-    for (uint32_t i = 0; i < s; i++) {
-        uint32_t size = read_u32(entries + 8 * (size_t)i);
-        if (size != 0xFFFFFFFF)
-            page_list += 2 * (size_t)((size + page_size - 1) / page_size);
+    var sizes = new uint[numStreams];
+    for (int i = 0; i < numStreams; i++)
+    {
+        sizes[i] = reader.ReadUInt32();
+        reader.ReadUInt32();                // unused
     }
 
-    uint32_t size = read_u32(entries + 8 * (size_t)s);
-    if (size != 0xFFFFFFFF) {
-        uint32_t count = (size + page_size - 1) / page_size;
-        for (uint32_t i = 0; i < count; i++)
-            pages[i] = read_u16(page_list + 2 * (size_t)i);
+    var pages = new uint[numStreams][];
+    for (int i = 0; i < numStreams; i++)
+    {
+        pages[i] = new uint[sizes[i] == 0xFFFFFFFF ? 0 : PageCount(sizes[i], pageSize)];
+        for (int j = 0; j < pages[i].Length; j++)
+            pages[i][j] = reader.ReadUInt16();
     }
-    return size;
+    return (sizes, pages);
 }
 ```
 
-The result can be passed to [`read_stream`](#reading-a-stream). Stream indices mean the same as in big MSF (1 = PDB Info, and so on), but very old files also use older versions of the streams themselves, which this reference does not describe.
+The results can be passed to [`ReadStream`](#reading-a-stream). Stream indices mean the same as in big MSF (1 = PDB Info, and so on), but very old files also use older versions of the streams themselves, which this reference does not describe.
 
 As with the code above, check `num_streams`, sizes and page numbers against the file before trusting them.
 

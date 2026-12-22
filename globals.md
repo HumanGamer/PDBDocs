@@ -65,27 +65,33 @@ Details that are easy to get wrong:
 
 ### Looking up a name
 
-```c
-// bitmap[129], starts[] and records[] are the three arrays of the hash table.
-uint32_t b = hashV1(name, strlen(name)) % 4096;
+```csharp
+// bitmap (uint[129]), starts and records are the three arrays of the hash table.
+// symbolName(offset) returns the name of the record at that offset.
+uint b = HashV1(Encoding.UTF8.GetBytes(name)) % 4096;
 
-if ((bitmap[b / 32] >> (b % 32)) & 1) {
-    // rank = number of set bits below bit b; num_set = number of set bits in total
-    uint32_t rank = 0, num_set = 0;
-    for (uint32_t i = 0; i < 4097; i++) {
-        if ((bitmap[i / 32] >> (i % 32)) & 1) {
+if (((bitmap[b / 32] >> (int)(b % 32)) & 1) != 0)
+{
+    // rank = number of set bits below bit b; numSet = number of set bits in total
+    int rank = 0, numSet = 0;
+    for (int i = 0; i < 4097; i++)
+    {
+        if (((bitmap[i / 32] >> (i % 32)) & 1) != 0)
+        {
             if (i < b)
                 rank++;
-            num_set++;
+            numSet++;
         }
     }
 
-    uint32_t first = starts[rank] / 12;
-    uint32_t last  = (rank + 1 < num_set) ? starts[rank + 1] / 12 : record_count;
+    int first = (int)(starts[rank] / 12);
+    int last  = (rank + 1 < numSet) ? (int)(starts[rank + 1] / 12) : records.Length;
 
-    for (uint32_t i = first; i < last; i++) {
-        uint32_t sym_offset = records[i].offset - 1;   // offset in the symbol record stream
-        if (strcmp(symbol_name(sym_offset), name) == 0) {
+    for (int i = first; i < last; i++)
+    {
+        uint symOffset = records[i].Offset - 1;    // offset in the symbol record stream
+        if (symbolName(symOffset) == name)
+        {
             // found
         }
     }
