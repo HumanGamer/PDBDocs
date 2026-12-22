@@ -30,6 +30,27 @@ How you reach the other streams:
 | Section headers, FPO, OMAP, ... | DBI optional debug header |
 | TPI hash, IPI hash | TPI / IPI header |
 
+## Glossary
+
+| Term | Meaning | Also called |
+|---|---|---|
+| age | Counter incremented when an executable and its PDB are rewritten together | |
+| contribution | A piece of one module (a function, a variable) placed in the executable | |
+| executable | The PE file the PDB describes: `.exe`, `.dll`, `.sys` | image |
+| forward reference | A type record that names a class without describing its members | |
+| interval | `page_size` consecutive pages; each has two reserved for the free page map | |
+| module | One input to the linker, normally an object file | compiland |
+| page | The MSF unit of allocation | block (LLVM) |
+| stream | A numbered byte array inside the container | |
+| symbol record stream | The stream of global symbol records | GSS (pdb-rs), `SymRecordStream` (LLVM) |
+| global symbol hash | Name lookup table over those records | GSI |
+| public symbol hash | Name and address lookup table over the publics | PSI |
+| TPI | The type stream | type database |
+| UDT | User-defined type: class, struct, union, enum | |
+| RVA | Address relative to where the executable is loaded | |
+
+A "linker PDB" describes a finished executable and is what this reference covers. A "compiler PDB" (`cl /Zi`) holds debug information for object files that are not linked yet. A "mini PDB" (`/DEBUG:FASTLINK`, deprecated) leaves most information in the object files.
+
 ## Conventions
 
 **Byte order is little-endian** for every integer and float in the format. The only exception to "read it as one integer" is the [GUID](#guid) and the variable-length integers in [inline annotations](symbols.md#binary-annotations), which are described where they occur.

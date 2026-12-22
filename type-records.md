@@ -29,7 +29,18 @@ A variable-length number, used for sizes, offsets and constant values. Read a `u
 | 0x8018 | `LF_UOCTWORD` | 16 bytes, unsigned |
 | 0x801B | `LF_UTF8STRING` | `cstr` |
 
-Rarer prefixes: 0x800B (48-bit real), 0x800C–0x800F (complex), 0x8010 (varstring), 0x8019 (decimal), 0x801A (date).
+Rarer prefixes:
+
+| Prefix | Name | Following bytes |
+|---|---|---|
+| 0x800B | `LF_REAL48` | 6 |
+| 0x800C | `LF_COMPLEX32` | 8 (two 4-byte floats: real, imaginary) |
+| 0x800D | `LF_COMPLEX64` | 16 |
+| 0x800E | `LF_COMPLEX80` | 20 |
+| 0x800F | `LF_COMPLEX128` | 32 |
+| 0x8010 | `LF_VARSTRING` | `uint16_t` length, then that many bytes |
+| 0x8019 | `LF_DECIMAL` | 16 (OLE decimal) |
+| 0x801A | `LF_DATE` | 8 (OLE date) |
 
 To write: values `0..0x7FFF` are a bare `uint16_t`; otherwise use the smallest prefix that fits.
 
@@ -72,6 +83,10 @@ A `TypeIndex` below `0x1000` encodes a built-in type: bits 0–7 are the **kind*
 | 0x0046 | 16-bit float | 0x0040 | `float` |
 | 0x0041 | `double` | 0x0042 | 80-bit float |
 | 0x0043 | 128-bit float | 0x0103 | `std::nullptr_t` |
+| 0x0014, 0x0078 | 128-bit signed integer | 0x0024, 0x0079 | 128-bit unsigned integer |
+| 0x0034 | 128-bit bool | 0x0007 | type not translated |
+| 0x0044 | 48-bit float | 0x0045 | 32-bit partial-precision float |
+| 0x0050, 0x0051, 0x0052, 0x0053 | complex of 32, 64, 80, 128-bit floats | 0x0054, 0x0055, 0x0056 | complex 48-bit, 32-bit partial-precision, 16-bit |
 
 Example: `void*` on x64 is `0x0603`.
 
@@ -93,9 +108,11 @@ Example: `void*` on x64 is `0x0603`.
 | 8 | `TypeIndex` | Containing class — member pointers only |
 | 12 | `uint16_t` | Representation — member pointers only |
 
+If the pointer kind is `0x08` ("based on a type"), the bytes at offset 8 are instead the `TypeIndex` of that type.
+
 | Attribute bits | Meaning |
 |---|---|
-| 0–4 | Pointer kind: `0x0A` 32-bit, `0x0C` 64-bit |
+| 0–4 | [Pointer kind](#pointer-kinds): `0x0A` 32-bit, `0x0C` 64-bit |
 | 5–7 | Mode: 0 pointer, 1 `&`, 2 data member pointer, 3 member function pointer, 4 `&&` |
 | 8 | flat 32 |
 | 9 | volatile |
@@ -105,6 +122,18 @@ Example: `void*` on x64 is `0x0603`.
 | 13–18 | Size of the pointer in bytes |
 | 19 | WinRT smart pointer |
 | 20, 21 | `this` pointer of a `&` / `&&` qualified method |
+
+#### Pointer kinds
+
+| Value | Kind | Value | Kind |
+|---|---|---|---|
+| 0x00 | 16-bit near | 0x07 | based on segment address |
+| 0x01 | 16:16 far | 0x08 | based on a type |
+| 0x02 | 16:16 huge | 0x09 | based on self |
+| 0x03 | based on segment | 0x0A | 32-bit |
+| 0x04 | based on value | 0x0B | 16:32 far |
+| 0x05 | based on segment value | 0x0C | 64-bit |
+| 0x06 | based on address | | |
 
 Representation: 0 unknown; data members: 1 single, 2 multiple, 3 virtual, 4 general; functions: 5 single, 6 multiple, 7 virtual, 8 general.
 
@@ -140,7 +169,25 @@ Representation: 0 unknown; data members: 1 single, 2 multiple, 3 virtual, 4 gene
 | 16 | `TypeIndex` | `LF_ARGLIST` |
 | 20 | `int32_t` | `this` adjustment |
 
-Calling conventions (common): 0x00 `cdecl`, 0x04 `fastcall`, 0x07 `stdcall`, 0x0B `thiscall`, 0x16 `clrcall`, 0x18 `vectorcall`.
+#### Calling conventions
+
+Values you will meet on x86 and x64: 0x00 `cdecl`, 0x04 `fastcall`, 0x07 `stdcall`, 0x0B `thiscall`, 0x18 `vectorcall`. The full list:
+
+| Value | Name | Value | Name |
+|---|---|---|---|
+| 0x00 | near C | 0x0D | generic |
+| 0x01 | far C | 0x0E | Alpha |
+| 0x02 | near Pascal | 0x0F | PowerPC |
+| 0x03 | far Pascal | 0x10 | SuperH |
+| 0x04 | near fast | 0x11 | ARM |
+| 0x05 | far fast | 0x12 | AM33 |
+| 0x06 | (skipped) | 0x13 | TriCore |
+| 0x07 | near std | 0x14 | SuperH-5 |
+| 0x08 | far std | 0x15 | M32R |
+| 0x09 | near sys | 0x16 | CLR |
+| 0x0A | far sys | 0x17 | always inlined (no convention) |
+| 0x0B | this call | 0x18 | near vector |
+| 0x0C | MIPS | | |
 
 ### LF_ARGLIST (0x1201)
 
@@ -162,7 +209,9 @@ Calling conventions (common): 0x00 `cdecl`, 0x04 `fastcall`, 0x07 `stdcall`, 0x0
 | Offset | Type | Field |
 |---|---|---|
 | 0 | `uint16_t` | Slot count |
-| 2 | `uint8_t[ceil(count / 2)]` | One 4-bit descriptor per slot; LLVM puts the first slot in the high nibble. 5 = near pointer |
+| 2 | `uint8_t[ceil(count / 2)]` | One 4-bit descriptor per slot; LLVM puts the first slot in the high nibble. See values below |
+
+Slot descriptor values: 0 near (16-bit), 1 far, 2 thin, 3 offset to the outermost class, 4 pointer to the metaclass descriptor, 5 near 32-bit (the usual value), 6 far 32-bit.
 
 ### Less common
 
@@ -174,8 +223,9 @@ Calling conventions (common): 0x00 `cdecl`, 0x04 `fastcall`, 0x07 `stdcall`, 0x0
 | `LF_TYPESERVER2` (0x1515) | GUID, `uint32_t` age, `cstr` path of an external PDB holding the types |
 | `LF_PRECOMP` (0x1509) | `uint32_t` start index, `uint32_t` count, `uint32_t` signature, `cstr` path |
 | `LF_ENDPRECOMP` (0x0014) | `uint32_t` signature |
+| `LF_SKIP` (0x1200) | Reserved space. Ignore the payload; no record refers to it |
 
-The last three appear in object files and are normally resolved by the linker.
+`LF_TYPESERVER2`, `LF_PRECOMP` and `LF_ENDPRECOMP` appear in object files and are normally resolved by the linker.
 
 ## Classes, unions and enums
 
@@ -224,9 +274,9 @@ Member count, properties, field list, `numeric` size, name, unique name. (`LF_UN
 | 8 | 0x0100 | scoped (declared inside a function) |
 | 9 | 0x0200 | has unique name |
 | 10 | 0x0400 | sealed |
-| 11–12 | | homogeneous float aggregate kind |
+| 11–12 | | homogeneous float aggregate (ARM): 0 none, 1 float, 2 double, 3 other |
 | 13 | 0x2000 | intrinsic |
-| 14–15 | | WinRT kind |
+| 14–15 | | WinRT kind: 0 none, 1 ref class, 2 value class, 3 interface |
 
 **Forward references.** A pointer usually refers to a forward-reference record, which has field list 0 and size 0. To get the members, look for a record with the same unique name (or name) without bit 7. The TPI hash buckets make that lookup fast.
 
@@ -267,7 +317,14 @@ Fields are listed in order after `kind`.
 | 0x1510 | `LF_NESTTYPE` | `uint16_t` pad, `TypeIndex`, `cstr` name |
 | 0x1511 | `LF_ONEMETHOD` | attr, `TypeIndex`, `int32_t` vftable offset (**only** if method kind is 4 or 6), `cstr` name |
 
-Other kinds exist but are rare: `LF_FRIENDCLS` (0x140A), `LF_VFUNCOFF` (0x140C), `LF_FRIENDFCN` (0x150C).
+Rare kinds:
+
+| Kind | Name | Fields |
+|---|---|---|
+| 0x140A | `LF_FRIENDCLS` | `uint16_t` pad, `TypeIndex` |
+| 0x140C | `LF_VFUNCOFF` | `uint16_t` pad, `TypeIndex`, `uint32_t` offset |
+| 0x150C | `LF_FRIENDFCN` | `uint16_t` pad, `TypeIndex`, `cstr` name |
+| 0x1512 | `LF_NESTTYPEEX` | attr, `TypeIndex`, `cstr` name |
 
 ### LF_METHODLIST (0x1206)
 
@@ -293,3 +350,10 @@ Repeated to the end of the record:
 | 0x1607 | `LF_UDT_MOD_SRC_LINE` | `TypeIndex` udt, `NameIndex` source file, `uint32_t` line, `uint16_t` module (PDB files) |
 
 The module number base in `LF_UDT_MOD_SRC_LINE` is **unverified** (believed to be 1-based).
+
+Details of the ID records:
+
+* `ItemId` 0 means "none". Records are found by counting: record number `id - type_index_begin` in the IPI stream (or use the [index offsets](tpi-stream.md#index-offsets)).
+* `LF_BUILDINFO` can have fewer than 5 entries, and any entry can be 0 or an empty string. Each refers to an `LF_STRING_ID` or `LF_SUBSTR_LIST`.
+* Long strings (usually command lines) are split. The full text of an `LF_STRING_ID` with a substring list is the listed strings joined in order, followed by its own string. The split points have no meaning.
+* pdb-rs reports that `LF_FUNC_ID` and `LF_MFUNC_ID` may carry an extra `uint64_t` hash of the decorated name after `name`: it is present if at least 8 bytes remain. Treat those bytes as data, not padding, and preserve them.

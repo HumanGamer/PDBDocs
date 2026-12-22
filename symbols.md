@@ -51,6 +51,8 @@ The linker converts `*_ID` procedures into ordinary ones: `S_GPROC32_ID` becomes
 | 34 | `uint8_t` | flags |
 | 35 | `cstr` | name |
 
+`S_LPROC32_DPC` (0x1155) and `S_LPROC32_DPC_ID` (0x1156), used by kernel code, have the same layout. A procedure's scope is its whole tree of records up to its end record.
+
 Flags: 1 has frame pointer, 2 interrupt return, 4 far return, 8 noreturn, 0x10 unreachable, 0x20 custom calling convention, 0x40 noinline, 0x80 optimized debug info.
 
 ### Other code records
@@ -68,6 +70,17 @@ Flags: 1 has frame pointer, 2 interrupt return, 4 far return, 8 noreturn, 0x10 u
 | 0x1019 | `S_ANNOTATION` | `uint32_t` offset, `uint16_t` section, `uint16_t` count, `cstr[count]` |
 | 0x1159 | `S_ARMSWITCHTABLE` | `uint32_t` base offset, `uint16_t` base section, `uint16_t` entry type, `uint32_t` branch offset, `uint32_t` table offset, `uint16_t` branch section, `uint16_t` table section, `uint32_t` entry count |
 | 0x115A, 0x115B, 0x1168 | `S_CALLEES`, `S_CALLERS`, `S_INLINEES` | `uint32_t` count, `ItemId[count]` |
+| 0x1132 | `S_SEPCODE` | parent, end, `uint32_t` length, `uint32_t` flags (1 lexical scope, 2 returns to parent), `uint32_t` offset, `uint32_t` parent offset, `uint16_t` section, `uint16_t` parent section |
+| 0x112A / 0x112B | `S_GMANPROC` / `S_LMANPROC` | as `S_GPROC32` up to debug end, then `uint32_t` metadata token, `uint32_t` offset, `uint16_t` section, `uint8_t` flags, `uint16_t` return register, `cstr` name |
+
+Kind values:
+
+* `S_THUNK32` kind: 0 standard, 1 `this` adjustor, 2 virtual call, 3 p-code, 4 unknown load, 5 incremental trampoline, 6 branch island.
+* `S_TRAMPOLINE` type: 0 incremental linking thunk, 1 branch island.
+* `S_FRAMECOOKIE` kind: 0 plain copy, 1 XOR with stack pointer, 2 XOR with frame pointer, 3 XOR with R13.
+* `S_ARMSWITCHTABLE` entry type: 0 `int8`, 1 `uint8`, 2 `int16`, 3 `uint16`, 4 `int32`, 5 `uint32`, 6 absolute pointer, 7 `uint8` shifted left 1, 8 `uint16` shifted left 1.
+
+`S_CALLSITEINFO` describes an **indirect** call. Its type is usually an `LF_POINTER` to an `LF_PROCEDURE` (function pointers, imports), or an `LF_MFUNCTION` (virtual calls), so be ready to follow a pointer or not. Several records can share one address.
 
 ### S_FRAMEPROC (0x1012)
 
@@ -81,6 +94,29 @@ Flags: 1 has frame pointer, 2 interrupt return, 4 far return, 8 noreturn, 0x10 u
 | 20 | `uint16_t` | exception handler section |
 | 22 | `uint32_t` | flags |
 
+| Bit | Meaning |
+|---|---|
+| 0 | uses `alloca` |
+| 1 | uses `setjmp` |
+| 2 | uses `longjmp` |
+| 3 | has inline assembly |
+| 4 | has C++ exception handling |
+| 5 | declared `inline` |
+| 6 | has structured exception handling |
+| 7 | `__declspec(naked)` |
+| 8 | has buffer security checks |
+| 9 | asynchronous exception handling |
+| 10 | no stack ordering for security checks |
+| 11 | was inlined |
+| 12 | strict security checks |
+| 13 | safe buffers |
+| 18 | built with profile guided optimization |
+| 19 | has valid profile counts |
+| 20 | optimized for speed |
+| 21, 22 | control flow guard checks / write checks |
+
+A procedure has at most one `S_FRAMEPROC`, directly inside it (not in a nested block).
+
 Flag bits 14–15 encode the register that locals are relative to, bits 16–17 the one for parameters: 0 none, 1 stack pointer, 2 frame pointer, 3 base pointer (RSP, RBP, R13 on x64; the virtual frame, EBP, EBX on x86).
 
 ## Data, types and constants
@@ -93,6 +129,7 @@ Flag bits 14–15 encode the register that locals are relative to, bits 16–17 
 | 0x1108 | `S_UDT` | `TypeIndex`, `cstr` name (a typedef or a named type) |
 | 0x1107 | `S_CONSTANT` | `TypeIndex`, `numeric` value, `cstr` name |
 | 0x110E | `S_PUB32` | `uint32_t` flags (1 code, 2 function, 4 managed, 8 MSIL), `uint32_t` offset, `uint16_t` section, `cstr` decorated name |
+| 0x112D | `S_MANCONSTANT` | `uint32_t` metadata token, `numeric` value, `cstr` name |
 | 0x1124 | `S_UNAMESPACE` | `cstr` namespace (a `using` directive) |
 
 ## Locals and parameters
@@ -103,6 +140,7 @@ Flag bits 14–15 encode the register that locals are relative to, bits 16–17 
 | 0x110B | `S_BPREL32` | `int32_t` offset from the frame pointer, `TypeIndex`, `cstr` name |
 | 0x1106 | `S_REGISTER` | `TypeIndex`, `uint16_t` register, `cstr` name |
 | 0x113E | `S_LOCAL` | `TypeIndex`, **`uint16_t`** flags, `cstr` name |
+| 0x1171 | `S_REGREL32_INDIR` | `uint32_t` offset, `TypeIndex`, `uint32_t` offset in the object, `uint16_t` register, `cstr` name. The value is at `*(register + offset) + offset_in_object` |
 | 0x1153 | `S_FILESTATIC` | `TypeIndex`, `uint32_t` module file name offset, `uint16_t` flags, `cstr` name |
 
 `S_LOCAL` flags: 0x001 parameter, 0x002 address taken, 0x004 compiler generated, 0x008 aggregate, 0x010 part of an aggregate, 0x020 aliased, 0x040 alias, 0x080 return value, 0x100 optimized out, 0x200 enregistered global, 0x400 enregistered static.
@@ -129,6 +167,7 @@ Most end with an address range and a list of gaps:
 | 0x1143 | `S_DEFRANGE_SUBFIELD_REGISTER` | `uint16_t` register, `uint16_t` may-have-no-name, `uint32_t` offset in parent (low 12 bits) |
 | 0x1144 | `S_DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE` | `int32_t` offset — **and no range** |
 | 0x1145 | `S_DEFRANGE_REGISTER_REL` | `uint16_t` register, `uint16_t` flags (bit 0 spilled member; bits 4–15 offset in parent), `int32_t` offset |
+| 0x1177 | `S_DEFRANGE_REGISTER_REL_INDIR` | as 0x1145, then `int32_t` offset in the object (added after dereferencing) |
 
 ## Inline sites
 
@@ -172,12 +211,34 @@ Code offsets are relative to the start of the enclosing procedure. Line offsets 
 | Kind | Name | Fields, in order |
 |---|---|---|
 | 0x1101 | `S_OBJNAME` | `uint32_t` signature, `cstr` object path |
+| 0x1116 | `S_COMPILE2` (older) | `uint32_t` flags, `uint16_t` machine, `uint16_t[3]` front-end version, `uint16_t[3]` back-end version, `cstr` compiler, optional further `cstr`s ended by an empty string |
 | 0x113C | `S_COMPILE3` | `uint32_t` flags (low 8 bits = language), `uint16_t` machine, `uint16_t[4]` front-end version, `uint16_t[4]` back-end version, `cstr` compiler |
 | 0x113D | `S_ENVBLOCK` | `uint8_t` flags, then alternating key / value `cstr`s, ended by an empty string |
 | 0x114C | `S_BUILDINFO` | `ItemId` of an `LF_BUILDINFO` |
 | 0x1136 | `S_SECTION` | `uint16_t` number, `uint8_t` log2 alignment, `uint8_t` reserved, `uint32_t` RVA, `uint32_t` length, `uint32_t` characteristics, `cstr` name |
 | 0x1137 | `S_COFFGROUP` | `uint32_t` size, `uint32_t` characteristics, `uint32_t` offset, `uint16_t` section, `cstr` name |
 | 0x1138 | `S_EXPORT` | `uint16_t` ordinal, `uint16_t` flags, `cstr` name |
+
+A module has one `S_COMPILE2` or `S_COMPILE3`, and at most one `S_BUILDINFO`. `S_SECTION` and `S_COFFGROUP` appear in the `* Linker *` module.
+
+`S_COMPILE3` flags above the language byte: 0x100 edit and continue, 0x200 no debug info, 0x400 link-time code generation, 0x800 no data alignment, 0x1000 managed code, 0x2000 security checks, 0x4000 hot patchable, 0x8000 converted by CVTCIL, 0x10000 MSIL module, 0x20000 SDL, 0x40000 PGO, 0x80000 exp module.
+
+| Value | Language | Value | Language |
+|---|---|---|---|
+| 0 | C | 12 | CIL |
+| 1 | C++ | 13 | Java |
+| 2 | Fortran | 14 | JScript |
+| 3 | MASM | 15 | MSIL (LTCG) |
+| 4 | Pascal | 16 | HLSL |
+| 5 | Basic | 17 | Objective-C |
+| 6 | Cobol | 18 | Objective-C++ |
+| 7 | Linker | 19 | Swift |
+| 8 | CVTRES | 20 | AliasObj |
+| 9 | CVTPGD | 21 | Rust |
+| 10 | C# | 22 | Go |
+| 11 | Visual Basic .NET | | |
+
+`S_EXPORT` flags: 1 constant, 2 data, 4 private, 8 no name, 0x10 explicit ordinal, 0x20 forwarder.
 
 ## Register numbers
 

@@ -19,6 +19,10 @@ Just [symbol records](symbols.md) back to back, with no header or signature. It 
 | PSI | `S_PUB32` |
 | GSI | `S_GDATA32`, `S_LDATA32`, `S_GTHREAD32`, `S_LTHREAD32`, `S_GMANDATA`, `S_UDT`, `S_CONSTANT`, `S_PROCREF`, `S_LPROCREF`, `S_DATAREF`, `S_ANNOTATIONREF`, `S_TOKENREF` |
 
+The stream's size is a multiple of 4. Name lookups through the hash tables ignore ASCII case, because `hashV1` does.
+
+`S_ANNOTATIONREF` uses the same layout as the other references, with an empty name.
+
 Publics carry decorated (mangled) names and only an address. Globals carry source names and types. A stripped PDB keeps the publics only.
 
 LLVM stores identical `S_UDT` and `S_CONSTANT` records once.

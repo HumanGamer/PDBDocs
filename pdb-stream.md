@@ -36,7 +36,7 @@ Maps names such as `/names` to stream indices. It starts at offset 28:
 
 | Feature code | Meaning |
 |---|---|
-| `20091201` | VC110. Stop reading feature codes |
+| `20091201` | VC110. The file has an IPI stream. Stop reading feature codes |
 | `20140508` | VC140. The file has an IPI stream. Write this if you write IPI records |
 | `0x4D544F4E` | "NOTM": type records were not merged |
 | `0x494E494D` | "MINI": minimal debug info (a "mini PDB" from `/DEBUG:FASTLINK`) |
@@ -58,6 +58,10 @@ A **bit vector** is `uint32_t word_count` followed by `word_count` `uint32_t` wo
 The value is a `uint32_t` except in injected sources, where it is a 40-byte record.
 
 **Reading:** walk the present bits in order and assign one pair to each. If you only want a dictionary, ignore the slot numbers.
+
+**Looking up:** start at `hash(key) % capacity` and step forward one slot at a time, wrapping around. If the slot is present and its key matches, you found it. If it is neither present nor deleted, the key is not in the table. A deleted slot does not stop the search.
+
+**Deleting:** clear the slot's present bit and set its deleted bit. A slot is never both.
 
 **Writing:** you must place each entry where a lookup will find it:
 

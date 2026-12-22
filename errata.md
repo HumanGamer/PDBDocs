@@ -21,6 +21,11 @@ If you are cross-checking this reference against [pdb-rs](https://github.com/mic
 | Superblock page map (LLVM) | a single page number | an array, almost always of length 1 | pdb-rs |
 | DBI version (pdb-rs) | 20091201 is current | write 19990903 | LLVM docs; sample PDB (from LLVM's linker) |
 | Stream directory pages in the FPM (pdb-rs) | contradicts itself on free or busy | mark them busy | LLVM source; sample PDB |
+| Small MSF directory page numbers (pdb-rs header struct) | `uint32_t` | `uint16_t` | Microsoft `msf.cpp`; pdb-rs's own reader |
+| Small MSF directory location and FPM (pdb-rs) | section left empty / TODO | see [Small MSF](msf.md#small-msf-200) | Microsoft `msf.cpp` |
+| Procedure `end` offset (pdb-rs) | relative to the procedure record | offset in the module stream | LLVM source; sample PDB |
+| Managed procedure record (pdb-rs) | no return register | `uint16_t` return register after flags | Microsoft `cvinfo.h` |
+| `LF_FRIENDCLS` value (pdb-rs) | 0x040B (the old 16-bit record) | 0x140A | LLVM definitions |
 | LLVM public and global stream pages | empty | see [Global and public symbols](globals.md) | |
 
 ## Not verified

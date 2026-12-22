@@ -44,6 +44,8 @@ Each subsection is:
 | 0xFA, 0xFB | Function / type token maps (.NET) |
 | 0xFC | Merged assembly input |
 | 0xFD | COFF symbol RVA |
+| 0xFE | Inlinee token map (.NET) |
+| 0xFF, 0x100 | XFG type hashes (control flow guard) |
 
 How line information connects:
 
@@ -80,7 +82,7 @@ One subsection per contiguous code range, usually one per function.
 
 ### File blocks
 
-Repeated until the subsection ends:
+Repeated until the subsection ends, in order of increasing code offset. Every block has at least one line.
 
 | Offset | Type | Field |
 |---|---|---|

@@ -47,7 +47,9 @@ They follow the header **in this order**. Note that the last two are in the oppo
 | 6 | [Edit-and-Continue names](#ec-substream) | ec_size |
 | 7 | [Optional debug header](#optional-debug-header) | optional_debug_header_size |
 
-The header plus these sizes equals the stream size.
+The header plus these sizes equals the stream size. No size is negative. Keep every substream a multiple of 4 bytes, so that each one starts aligned.
+
+If the age here differs from the [PDB Info](pdb-stream.md) age (some tools update only one), trust the PDB Info age.
 
 ## Module info
 
@@ -72,6 +74,17 @@ One variable-length entry per module, back to back. A module is one input to the
 | | 0–3 | | Zero padding to a multiple of 4 |
 
 A module with no code has a "null" contribution: section `0xFFFF`, size -1.
+
+The two names together identify a module outside the PDB:
+
+| module_name | object_file_name | Meaning |
+|---|---|---|
+| `my_app.obj` | `my_app.obj` | Object file given to the linker |
+| `printf.obj` | `msvcrtd.lib` | Member of a static library |
+| `version.res` | `version.res` | Compiled resource file |
+| `Import:KERNEL32.dll` | `kernel32.lib` | Imports from an import library |
+
+No two modules share a module stream. If `stream` is `0xFFFF`, the three byte sizes are 0, and `c11_byte_size` and `c13_byte_size` are never both non-zero. There can be at most 65534 modules.
 
 ## Section contributions
 
@@ -162,3 +175,5 @@ An array of `StreamIndex`. Its length is `optional_debug_header_size / 2`; missi
 | 8 | Pdata |
 | 9 | New FPO data |
 | 10 | Original section headers |
+
+To keep the substream a multiple of 4 bytes, append an extra `0xFFFF` if needed.

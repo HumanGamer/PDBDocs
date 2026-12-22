@@ -40,11 +40,15 @@ Records have no stored index. The first is `type_index_begin`, the next is one h
 
 Each record's total size (`length + 2`) should be a multiple of 4; pad the payload with [`LF_PAD` bytes](type-records.md#padding).
 
-A record may only refer to types **earlier** in the same stream. Cycles (a struct containing a pointer to itself) are broken with forward-reference records.
+Use `header_size` to find the first record instead of assuming 56; it is a multiple of 4.
+
+A record may only refer to types **earlier** in the same stream. Cycles (a struct containing a pointer to itself) are broken with forward-reference records. LLVM notes rare exceptions to the ordering, mainly from MASM object files, so a reader should not crash on a forward index.
 
 For IPI, record fields that hold a `TypeIndex` refer to TPI, and fields that hold an `ItemId` refer to IPI.
 
 ## Indices below 0x1000
+
+Microsoft PDBs occasionally contain an index with the high bit (`0x80000000`) set. It refers to the IPI stream: clear the bit before using it.
 
 A `TypeIndex` less than `type_index_begin` is a [primitive type](type-records.md#primitive-types) and has no record. Index 0 means "no type".
 

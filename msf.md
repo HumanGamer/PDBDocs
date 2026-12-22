@@ -142,6 +142,15 @@ For a larger example: with 4096-byte pages, a 10,000-byte directory needs 3 dire
 
 Stream `i` owns `ceil(stream_size[i] / page_size)` page numbers. A nil stream or an empty stream owns none. A nil stream and a zero-length stream are different things.
 
+This is the big MSF layout. Old files use a [different one](#small-stream-directory).
+
+A well-formed directory also satisfies these rules:
+
+* `num_streams` is at least 1, and stream 0 (the previous directory) is present, even if empty.
+* `stream_dir_size` is a multiple of 4 and equals `4 * (1 + num_streams + total_pages)`.
+* No page number appears twice.
+* Other structures store stream indices as `uint16_t` with `0xFFFF` meaning "none", so do not use indices above `0xFFFE`.
+
 ### Reading a stream
 
 ```c
@@ -201,6 +210,8 @@ One FPM page describes `8 * page_size` pages but there is an FPM page every `pag
 
 Set bits at and beyond `num_pages` to 1. A reader does not need the FPM at all; only writers do.
 
+The directory pages and the page map page are marked in use. Pages that belong only to the old directory in stream 0 are marked free.
+
 ## Writing an MSF file
 
 For a tool that rewrites the whole file (the simplest and safest approach):
@@ -242,16 +253,123 @@ Pages that were only used by the old version become free in the new FPM.
 
 ## Small MSF 2.00
 
-The pre-1999 format. Few tools still need it.
+The container used before "big" MSF (PDB files older than Visual C++ 7.0). You only need it to read very old files. When writing, use the format above, even for data you read from a Small MSF file.
 
-| Offset | Size | Type | Field |
-|---|---|---|---|
-| 0x00 | 44 | `char[44]` | `"Microsoft C/C++ program database 2.00\r\n\x1aJG\0\0"` |
-| 0x2C | 4 | `uint32_t` | page_size |
-| 0x30 | 2 | `uint16_t` | active_fpm |
-| 0x32 | 2 | `uint16_t` | num_pages |
-| 0x34 | 4 | `uint32_t` | stream_dir_size |
-| 0x38 | 4 | `uint32_t` | Unused (a saved pointer) |
-| 0x3C | var | `uint16_t[]` | Directory page numbers (no page map level) |
+The idea is the same (pages, streams, a stream directory), with these differences:
 
-Its directory is: `uint16_t num_streams`, `uint16_t` padding, `num_streams` entries of {`uint32_t size`, `uint32_t` unused}, then `uint16_t` page numbers.
+| | Big MSF (7.00) | Small MSF (2.00) |
+|---|---|---|
+| Page numbers | `uint32_t` | **`uint16_t`** |
+| Stream count | `uint32_t` | `uint16_t`, plus 2 bytes of padding |
+| Per stream in the directory | 4-byte size | **8 bytes**: size plus an unused field |
+| Levels from header to directory | header → page map page → directory pages | header → directory pages (**no page map page**) |
+| Free page map | Two pages repeated every `page_size` pages | Two fixed, contiguous areas at the start of the file |
+| Page size | 512 and up | 512 to 4096; Microsoft's tools normally use 1024, 2048 or 4096 |
+
+### Small MSF header
+
+At file offset 0.
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0x00 | 44 | `char[44]` | magic | `"Microsoft C/C++ program database 2.00\r\n"`, then `1A 4A 47 00 00` |
+| 0x2C | 4 | `uint32_t` | page_size | |
+| 0x30 | 2 | `uint16_t` | active_fpm | First page of the current [free page map](#free-page-map-in-small-msf) |
+| 0x32 | 2 | `uint16_t` | num_pages | |
+| 0x34 | 4 | `uint32_t` | stream_dir_size | Size of the stream directory in bytes |
+| 0x38 | 4 | `uint32_t` | unused | A pointer saved by accident. Ignore it; write 0 |
+| 0x3C | 2 × n | `uint16_t[n]` | dir_pages | The pages holding the directory, `n = ceil(stream_dir_size / page_size)` |
+
+`dir_pages` must fit in page 0.
+
+### Small stream directory
+
+To assemble it, read the pages listed in `dir_pages` in order, join them, and keep `stream_dir_size` bytes. (pdb-rs calls this structure `SmallStreamDirectory`.)
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0 | 2 | `uint16_t` | num_streams | |
+| 2 | 2 | `uint16_t` | padding | Write 0 |
+| 4 | 8 × num_streams | entry[num_streams] | streams | One entry per stream, see below |
+| 4 + 8 × num_streams | 2 × total | `uint16_t[]` | stream_pages | Page numbers of stream 0, then stream 1, and so on |
+
+Each stream entry:
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0 | 4 | `uint32_t` | stream_size | Bytes. `0xFFFFFFFF` = nil stream |
+| 4 | 4 | `uint32_t` | unused | An in-memory pointer. Ignore it; write 0 |
+
+A stream owns `ceil(stream_size / page_size)` page numbers; a nil or empty stream owns none. So `stream_dir_size = 4 + 8 * num_streams + 2 * total`, where `total` is the number of page numbers of all streams together.
+
+### Reading a Small MSF file
+
+```c
+uint16_t read_u16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | p[1] << 8);
+}
+
+// Returns the stream directory (stream_dir_size bytes). The caller frees it.
+uint8_t *read_small_directory(const uint8_t *file)
+{
+    uint32_t page_size     = read_u32(file + 0x2C);
+    uint32_t dir_size      = read_u32(file + 0x34);
+    uint32_t num_dir_pages = (dir_size + page_size - 1) / page_size;
+
+    uint8_t *directory = malloc((size_t)num_dir_pages * page_size);
+
+    for (uint32_t i = 0; i < num_dir_pages; i++) {
+        uint32_t page = read_u16(file + 0x3C + 2 * i);
+        memcpy(directory + (size_t)i * page_size,
+               file + (size_t)page * page_size,
+               page_size);
+    }
+    return directory;
+}
+
+// Returns the size of stream s and fills pages[] with its page numbers.
+// s must be less than num_streams.
+uint32_t small_stream_info(const uint8_t *directory, uint32_t page_size,
+                           uint32_t s, uint32_t *pages)
+{
+    uint32_t num_streams = read_u16(directory);
+    const uint8_t *entries   = directory + 4;
+    const uint8_t *page_list = entries + 8 * (size_t)num_streams;
+
+    // Skip the page numbers that belong to the streams before s.
+    for (uint32_t i = 0; i < s; i++) {
+        uint32_t size = read_u32(entries + 8 * (size_t)i);
+        if (size != 0xFFFFFFFF)
+            page_list += 2 * (size_t)((size + page_size - 1) / page_size);
+    }
+
+    uint32_t size = read_u32(entries + 8 * (size_t)s);
+    if (size != 0xFFFFFFFF) {
+        uint32_t count = (size + page_size - 1) / page_size;
+        for (uint32_t i = 0; i < count; i++)
+            pages[i] = read_u16(page_list + 2 * (size_t)i);
+    }
+    return size;
+}
+```
+
+The result can be passed to [`read_stream`](#reading-a-stream). Stream indices mean the same as in big MSF (1 = PDB Info, and so on), but very old files also use older versions of the streams themselves, which this reference does not describe.
+
+As with the code above, check `num_streams`, sizes and page numbers against the file before trusting them.
+
+### Free page map in Small MSF
+
+A reader can ignore it. It is one contiguous bitmap (1 = free) stored in `k` consecutive pages, with room reserved for two copies right after the header page:
+
+| page_size | k (pages per copy) | Copy 1 | Copy 2 | First data page | Most pages | Most file size |
+|---|---|---|---|---|---|---|
+| 1024 | 8 | pages 1–8 | pages 9–16 | 17 | 65535 | 64 MiB |
+| 2048 | 4 | pages 1–4 | pages 5–8 | 9 | 65535 | 128 MiB |
+| 4096 | 1 | page 1 | page 2 | 3 | 32767 | 128 MiB |
+
+`active_fpm` is the first page of the current copy: 1 or `1 + k`.
+
+A Small MSF file holds fewer than 4096 streams.
+
+These layout and limit values come from Microsoft's [`msf.cpp`](https://github.com/microsoft/microsoft-pdb/blob/master/PDB/msf/msf.cpp). No Small MSF file written by Microsoft's tools was available to test against.

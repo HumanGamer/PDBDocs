@@ -94,6 +94,19 @@ If identical input should give identical bytes:
 * Fix the order of streams, hash table insertions and sorted arrays.
 * Derive the GUID and signature from a hash of the content rather than a clock or random source.
 
+Orders and values that pdb-rs suggests, where the format leaves a choice:
+
+| Structure | Choice |
+|---|---|
+| MSF | `active_fpm` = 1, fill the inactive FPM with a constant, assign page numbers in increasing order, no nil streams in Small MSF |
+| `/names` | Unique strings, sorted, empty string first |
+| Modules | Sort by (module name, object file name), then update module indices everywhere |
+| Module info | `old_module_index` = the module index, clear the "written" flag, zero `unused2` and padding |
+| Source info | Unique names, sorted; each module's offsets sorted; modules in module order with no gaps |
+| Type modifiers | One `LF_MODIFIER` with all qualifiers, not a chain of them |
+| C13 data | File checksums before line subsections; line subsections by section and offset |
+| Optional debug streams | Allocate in the order of the header's positions |
+
 ## Testing your output
 
 | Tool | Command |
